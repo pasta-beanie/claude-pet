@@ -17,6 +17,7 @@ let walkRange = 7                // how many sprite pixels it may wander left of
 let historyCap = 1000            // updates kept per session
 let messageLife = 5.0             // a new message stays this long, then fades
 let fadeTime = 1.0               // and takes this long to go
+let lingerAfterWork = 20.0       // once nothing is working or asking, the bubble waits this long, then hides
 let hoverGrace = 1.5             // the bubble stays this long after the pointer leaves the pet
 
 // The body, without eyes. Ears on row 0, feet on the last row.
@@ -180,6 +181,7 @@ final class PetView: NSView {
     var lastMood = ""
     var lastDraw = 0.0, blinkShown = false
     var hoverUntil = 0.0, hovering = false
+    var lastRunning = -Double.infinity   // when a session was last working or asking
     var openID: String?                 // the session whose full history is open in the bubble
     var scroll = 0, scrollAccum: CGFloat = 0
     var bubbleRect = NSRect.zero
@@ -272,7 +274,9 @@ final class PetView: NSView {
             eyeDx = walkTarget > walkX ? 1 : walkTarget < walkX ? -1 : eyeDx
             nextStep = now + 0.17
         }
-        let show: CGFloat = 1   // the bubble is always there; its messages come and go
+        // The bubble is up while anything is working or asking, and for lingerAfterWork after; hovering brings it back.
+        if mood == "working" || mood == "waiting" { lastRunning = now }
+        let show: CGFloat = now - lastRunning < lingerAfterWork || now < hoverUntil || openID != nil ? 1 : 0
         bubbleAlpha = abs(show - bubbleAlpha) < 0.01 ? show : bubbleAlpha + (show - bubbleAlpha) * 0.15
         if bubbleAlpha == 0 { openID = nil }
 
