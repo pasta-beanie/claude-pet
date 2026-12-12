@@ -4,9 +4,11 @@
 #   ./install.sh --remove  take them out
 set -e
 HOOK="$(cd "$(dirname "$0")" && pwd)/pet_hook.py"
-PY=/Library/Frameworks/Python.framework/Versions/3.14/bin/python3
-[ -x "$PY" ] || PY=/usr/bin/python3
+PY="$(command -v python3)"   # the hook needs only the standard library
+[ -n "$PY" ] || { echo "python3 not found" >&2; exit 1; }
 SETTINGS="$HOME/.claude/settings.json"
+mkdir -p "$HOME/.claude"
+[ -f "$SETTINGS" ] || echo '{}' > "$SETTINGS"
 cp "$SETTINGS" "$SETTINGS.pet-backup"
 "$PY" - "$SETTINGS" "$HOOK" "$PY" "${1:-}" <<'EOF'
 import json, sys

@@ -19,7 +19,6 @@ QUIET = {"ToolSearch", "mcp__computer-use__request_access"}
 # Task-list tools: logged as a compact change to the list, which the app applies to its own copy.
 PLAN_TOOLS = {"mcp__ccd_turn__update_plan", "TodoWrite"}
 PLAN_ITEMS = 12
-WORKSPACE = os.path.realpath(os.path.expanduser("~/Documents/claude"))
 
 
 def short(text, limit=LABEL):
@@ -32,12 +31,11 @@ def name_of(path):
 
 
 def project(cwd):
+    """The folder a session works in, named for the bubble. A Claude Code worktree counts as its repository."""
     cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else ""
     if "/.claude/worktrees/" in cwd:
         cwd = cwd.split("/.claude/worktrees/")[0]
-    if not cwd or cwd == WORKSPACE:
-        return "workspace"
-    return name_of(cwd)
+    return name_of(cwd) or "session"
 
 
 def tool_label(tool, args):
