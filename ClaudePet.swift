@@ -679,13 +679,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-// ClaudePet --snapshot out.png [--closed | --history]: draw the pet (and its bubble, unless --closed; --history opens the newest session) for the current log into a PNG, then exit.
+// ClaudePet --snapshot out.png [--closed | --history] [--scale 3]: draw the pet (and its bubble, unless --closed; --history opens the newest session) for the current log into a PNG, then exit.
 if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
     let view = PetView(frame: NSRect(origin: .zero, size: petSize))
     view.feed.poll()
     view.bubbleAlpha = CommandLine.arguments.contains("--closed") ? 0 : 1
     if CommandLine.arguments.contains("--history") { view.openID = view.feed.live(clock()).first?.id }
-    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    let args = CommandLine.arguments
+    let scale = args.firstIndex(of: "--scale").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } ?? 2
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * scale), pixelsHigh: Int(view.bounds.height * scale),
+                               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    rep.size = view.bounds.size   // points stay the same; pixels per point set the sharpness
     view.cacheDisplay(in: view.bounds, to: rep)
     try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
     exit(0)
@@ -724,7 +728,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--film"), i + 1 < CommandLine.a
     let cols = 3, labelH: CGFloat = 16
     let sheet = NSImage(size: NSSize(width: cropW * CGFloat(cols), height: (cropH + labelH) * CGFloat((frames.count + cols - 1) / cols)))
     sheet.lockFocusFlipped(true)
-    NSColor.white.setFill(); NSRect(origin: .zero, size: sheet.size).fill()
     for (n, (rep, label)) in frames.enumerated() {
         let x = CGFloat(n % cols) * cropW, y = CGFloat(n / cols) * (cropH + labelH)
         rep.draw(in: NSRect(x: x, y: y, width: cropW, height: cropH), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)

@@ -69,7 +69,7 @@ Each line holds a label, never file contents or tool output: a file name, the de
 To check it without a screen recording:
 
 ```bash
-ClaudePet.app/Contents/MacOS/ClaudePet --snapshot out.png [--closed | --history]   # the pet and bubble for the current log
+ClaudePet.app/Contents/MacOS/ClaudePet --snapshot out.png [--closed | --history] [--scale 3]   # the pet and bubble for the current log
 ClaudePet.app/Contents/MacOS/ClaudePet --film out.png                              # a scripted session on simulated time, as frames
 ```
 
