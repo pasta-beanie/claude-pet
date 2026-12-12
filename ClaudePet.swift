@@ -11,6 +11,8 @@ let cell: CGFloat = 5            // one sprite pixel, in points
 let liveFor = 1800.0             // a session drops off the bubble after 30 min of silence
 let finishedFor = 20.0           // a finished session leaves the bubble this long after finishing (unless its agents still work)
 let staleWork = 120.0            // "working" with no news for 2 min is treated as stopped
+let agentQuiet = 600.0           // a subagent with no news for 10 min is taken to have stopped (one long command can run that long)
+let agentLines = 3               // running subagents listed under their session, before "+N more"
 let stoppedFor = 600.0           // and after 10 min of that it leaves the bubble: most likely an interrupted turn
 let forgetAfter = 7200.0         // sessions silent this long are dropped from memory
 let insistAfter = 30.0           // a request unanswered this long makes the pet fidget harder
@@ -67,6 +69,7 @@ struct Session {
     var ended = false
     var unseen = false      // finished or asking, and you have not looked yet
     var agents: [String: Agent] = [:]   // subagents at work in this session, by id
+    var agentEnd = 0.0      // when its last subagent finished, so a session that was waiting on them lingers like a finish
     var history: [Entry] = []           // every update, oldest first (the newest historyCap)
     var plan: [PlanItem] = []           // the session's task list, as Claude keeps it
 
@@ -88,7 +91,7 @@ struct Session {
         if let n = change["start"] as? Int, n >= 1 && n <= plan.count { plan[n - 1].status = "in_progress" }
     }
 
-    func busyAgents(_ now: Double) -> [Agent] { agents.values.filter { now - $0.time < staleWork }.sorted { $0.time > $1.time } }
+    func busyAgents(_ now: Double) -> [Agent] { agents.values.filter { now - $0.time < agentQuiet }.sorted { $0.start < $1.start } }
 }
 
 struct PlanItem {
@@ -106,7 +109,8 @@ struct Entry {
 struct Agent {
     var kind = "agent"
     var text = ""
-    var time = 0.0
+    var time = 0.0          // its latest step
+    var start = 0.0
 }
 
 // Tails today's log and keeps one Session per session id.
@@ -168,8 +172,11 @@ final class Feed {
         s.history.append(Entry(time: s.time, kind: sub != nil ? "agent" : e, text: e == "agent" ? String(x.split(separator: " ").first ?? "") : x, who: sub != nil ? row["k"] as? String ?? "agent" : ""))
         if s.history.count > historyCap { s.history.removeFirst(s.history.count - historyCap) }
         if let a = sub {   // a subagent's own step: it gets its own line and leaves the session's alone
-            if e == "agent" && x.hasPrefix("finished") { s.agents[a] = nil }
-            else { s.agents[a] = Agent(kind: row["k"] as? String ?? "agent", text: e == "agent" ? "starting" : x, time: s.time) }
+            if e == "agent" && x.hasPrefix("finished") {
+                if s.agents.removeValue(forKey: a) != nil { s.agentEnd = s.time }
+            } else {
+                s.agents[a] = Agent(kind: row["k"] as? String ?? "agent", text: e == "agent" ? "starting" : x, time: s.time, start: s.agents[a]?.start ?? s.time)
+            }
             sessions[id] = s
             lastTime = max(lastTime, s.time)
             if live { onLive?("tool") }
@@ -200,7 +207,7 @@ final class Feed {
     func live(_ now: Double) -> [Session] {
         sessions.values.filter { s in
             !s.ended && now - s.time < liveFor && (!s.busyAgents(now).isEmpty
-                || !(s.state == "done" && now - s.stepTime > finishedFor) && !(s.state == "working" && now - s.time > stoppedFor))
+                || !(s.state == "done" && now - max(s.stepTime, s.agentEnd) > finishedFor) && !(s.state == "working" && now - s.time > stoppedFor))
         }.sorted { a, b in
             let aw = a.state == "waiting", bw = b.state == "waiting"
             return aw != bw ? aw : a.time > b.time   // anything waiting on you first
@@ -492,12 +499,15 @@ final class PetView: NSView {
             items = historyItems(s, now, maxHeight: petRect.minY - 34 - 2 * pad, width: inner, lineH: lineH, bold: bold, plain: plain, small: small)
         }
         else { for s in sessions {
-            let glyph = ["working": "…", "waiting": "!", "done": "✓"][s.state] ?? "·"
+            let agents = s.busyAgents(now)
+            let onAgents = s.state == "done" && !agents.isEmpty   // its turn ended, but agents it sent are still at work
+            let glyph = onAgents ? "…" : ["working": "…", "waiting": "!", "done": "✓"][s.state] ?? "·"
             let stale = s.state == "working" && now - s.time > staleWork
             let head = NSMutableAttributedString(string: "\(glyph)  ", attributes: [.font: bold, .foregroundColor: s.state == "waiting" ? clay : faint])
             head.append(NSAttributedString(string: feed.name(s, now), attributes: [.font: bold, .foregroundColor: ink]))
             if !s.task.isEmpty { head.append(NSAttributedString(string: "   " + s.task, attributes: [.font: small, .foregroundColor: faint])) }
-            let step = stale ? "quiet for " + feed.took(now - s.time) : s.text
+            let step = stale ? "quiet for " + feed.took(now - s.time)
+                : onAgents ? "waiting on \(agents.count) agent\(agents.count == 1 ? "" : "s")" : s.text
             let since = s.state == "waiting" ? s.stepTime : s.state == "working" && !stale && s.turnStart > 0 ? s.turnStart : nil   // how long it has waited on you, or worked
             let after = since.map { "  ·  " + feed.took(now - $0) } ?? ""
             let body = NSMutableAttributedString(string: "     " + fit(step, before: after, font: plain, width: inner) + after,
@@ -505,7 +515,7 @@ final class PetView: NSView {
             for l in [head, body] { l.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: l.length)) }
             // The session's name stays; its new step, agent line and reply fade after messageLife.
             // A request stays until it is answered. Lines shrink away once mostly faded, so nothing jumps.
-            let v = s.state == "waiting" ? 1 : fresh(s.stepTime, now)
+            let v = s.state == "waiting" || onAgents ? 1 : fresh(s.stepTime, now)
             let shrink = { (v: CGFloat) in min(1, v * 2) }
             items.append((head, lineH, 6, s.id, 1))
             if let task = s.currentTask, s.state != "done" {   // the running task stays while it runs
@@ -520,15 +530,26 @@ final class PetView: NSView {
                 items[items.count - 1].gapAfter = 6 * (1 - shrink(v))
                 items.append((body, lineH * shrink(v), 6, s.id, v))
             }
-            let agents = s.busyAgents(now)
-            if let a = agents.first, fresh(a.time, now) > 0 {
-                let va = fresh(a.time, now)   // the busiest agent's latest step, and how many others are at work
-                let more = agents.count > 1 ? "  +\(agents.count - 1)" : ""
-                let line = NSMutableAttributedString(string: "     ↳ " + a.kind + more + "  ", attributes: [.font: bold, .foregroundColor: faint])
-                line.append(NSAttributedString(string: a.text, attributes: [.font: small, .foregroundColor: faint]))
+            // One line per running subagent, oldest first, for as long as it runs: its type, how long, and its
+            // latest step (which fades like any step, leaving the agent's name in place).
+            for a in agents.prefix(agents.count > agentLines ? agentLines - 1 : agentLines) {
+                let quiet = now - a.time > staleWork
+                let line = NSMutableAttributedString(string: "     ↳ " + a.kind, attributes: [.font: bold, .foregroundColor: faint])
+                line.append(NSAttributedString(string: "  ·  " + feed.took(now - a.start), attributes: [.font: small, .foregroundColor: faint]))
+                let va = quiet ? 1 : fresh(a.time, now)
+                if va > 0 {
+                    let what = NSMutableAttributedString(string: "   " + (quiet ? "quiet for " + feed.took(now - a.time) : a.text), attributes: [.font: small, .foregroundColor: faint])
+                    what.addAttribute(.foregroundColor, value: faint.withAlphaComponent(va), range: NSRange(location: 0, length: what.length))
+                    line.append(what)
+                }
                 line.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: line.length))
                 items[items.count - 1].gapAfter = 0
-                items.append((line, lineH * shrink(va), 6 * shrink(va), s.id, va))
+                items.append((line, lineH, 6, s.id, 1))
+            }
+            if agents.count > agentLines {
+                let line = NSAttributedString(string: "     ↳ +\(agents.count - agentLines + 1) more agents", attributes: [.font: small, .foregroundColor: faint, .paragraphStyle: oneLine])
+                items[items.count - 1].gapAfter = 0
+                items.append((line, lineH, 6, s.id, 1))
             }
             if s.id == replyID && !s.reply.isEmpty && v > 0 {
                 let indent = NSMutableParagraphStyle()
