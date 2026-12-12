@@ -7,6 +7,9 @@ tool's own description), never file contents or tool output. The file is readabl
 """
 import json
 import os
+import hashlib
+import re
+import shlex
 import sys
 import time
 
@@ -16,6 +19,14 @@ REPLY = 280
 TRANSCRIPT_TAIL = 262_144
 # Bookkeeping tools that say nothing about the work itself.
 QUIET = {"ToolSearch", "mcp__computer-use__request_access"}
+# Words that start a shell command without being the command itself.
+SHELL_PREFIX = {"sudo", "env", "time", "nohup", "exec", "command"}
+# Their options that take a value, as in `sudo -u deploy`.
+PREFIX_VALUE = {"sudo": {"-u", "-g", "-C", "-h", "-p", "-U", "--user", "--group", "--host", "--prompt"},
+                "env": {"-u", "-C", "-S", "--unset", "--chdir"}}
+# Commands that only set up for the real one.
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+SHELL_SETUP = {"cd", "pushd", "popd", "export", "set", "source", ".", "true"}
 # Task-list tools: logged as a compact change to the list, which the app applies to its own copy.
 PLAN_TOOLS = {"mcp__ccd_turn__update_plan", "TodoWrite"}
 PLAN_ITEMS = 12
@@ -38,12 +49,24 @@ def project(cwd):
     return name_of(cwd) or "session"
 
 
+def folder_id(cwd):
+    """A short fingerprint of the session's folder, so two folders with the same name stay apart (the path is not logged)."""
+    cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else ""
+    if "/.claude/worktrees/" in cwd:
+        cwd = cwd.split("/.claude/worktrees/")[0]
+    return hashlib.sha1(cwd.encode("utf-8", "replace")).hexdigest()[:10]
+
+
 def tool_label(tool, args):
     if tool in QUIET:
         return None
     if tool == "Bash":
-        words = str(args.get("command") or "").split()
-        return args.get("description") or ("running " + name_of(words[0]) if words else "running a command")
+        return short(args.get("description")) or "running " + command_name(args.get("command"))
+    if tool == "Skill":
+        skill = short(args.get("skill"), 40)
+        return "using the " + skill + " skill" if skill else "using a skill"
+    if tool == "SubagentHandback":
+        return "taking an agent's report"
     if tool in ("Edit", "Write", "MultiEdit"):
         return "editing " + name_of(args.get("file_path"))
     if tool == "NotebookEdit":
@@ -57,10 +80,48 @@ def tool_label(tool, args):
     if tool == "WebFetch":
         return "reading a web page"
     if tool in ("Agent", "Task"):
-        return "sending an agent: " + short(args.get("description"), 50)
+        kind = args.get("subagent_type")
+        return "sending " + (short(kind, 24) + " " if kind else "an ") + "agent: " + short(args.get("description"), 50)
     if tool.startswith("mcp__"):
         return "using " + tool.split("__")[-1].replace("_", " ")
     return tool.lower()
+
+
+def command_name(command):
+    """The program a shell command really runs: past `cd dir &&`, VAR=value and sudo-like prefixes."""
+    try:
+        lex = shlex.shlex(str(command or ""), posix=True, punctuation_chars=";&|()\n")
+        lex.whitespace = " \t\r"
+        tokens = list(lex)
+    except ValueError:   # an unclosed quote: plain words will do
+        tokens = str(command or "").split()
+    words = []
+    for token in tokens + [";"]:
+        if token and set(token) <= set(";&|()\n"):   # the end of one command
+            wrapper = ""
+            while words and (words[0] in SHELL_PREFIX or (wrapper and words[0].startswith("-")) or ASSIGNMENT.match(words[0])):
+                word = words.pop(0)   # VAR=value, sudo, env and their options are not the command
+                if word in SHELL_PREFIX:
+                    wrapper = word
+                elif word in PREFIX_VALUE.get(wrapper, ()) and words:
+                    words.pop(0)
+            if words and words[0] not in SHELL_SETUP:
+                return short(name_of(words[0]), 40) or "a command"
+            words = []
+        else:
+            words.append(token)
+    return "a command"
+
+
+def wait_label(tool, args):
+    """A tool that stops to ask you something, as a request line; None for any other tool."""
+    if tool == "AskUserQuestion":
+        questions = args.get("questions") if isinstance(args.get("questions"), list) else []
+        first = questions[0].get("question") if questions and isinstance(questions[0], dict) else ""
+        return "asks you: " + short(first, 70) if first else "has a question for you"
+    if tool == "ExitPlanMode":
+        return "has a plan for you to approve"
+    return None
 
 
 def plan_change(tool, args):
@@ -128,12 +189,17 @@ def build(payload):
         if payload.get("tool_name") in PLAN_TOOLS:
             change = plan_change(payload["tool_name"], args)
             return ("plan", change) if change else None
+        asks = wait_label(payload.get("tool_name"), args)
+        if asks:
+            return "wait", asks
         label = tool_label(str(payload.get("tool_name") or ""), args)
         return ("tool", label) if label else None
     if name == "Notification":
         message = short(payload.get("message"))
         kind = str(payload.get("notification_type") or "")
         if kind == "permission_prompt" or "permission" in message.lower():
+            if re.fullmatch(r"Claude needs your permission to use (AskUserQuestion|ExitPlanMode)", message):
+                return None   # already logged as a question or a plan when the tool was called
             return "wait", message.replace("Claude needs your permission to ", "wants to ")
         return "note", message
     if name == "Stop":
@@ -154,7 +220,7 @@ def main():
         if not built:
             return 0
         row = {"t": round(time.time(), 3), "s": str(payload.get("session_id") or "")[:8],
-               "p": project(payload.get("cwd")), "e": built[0], "x": built[1]}
+               "p": project(payload.get("cwd")), "f": folder_id(payload.get("cwd")), "e": built[0], "x": built[1]}
         if payload.get("agent_id"):
             row["sub"] = 1
             row["a"] = str(payload["agent_id"])[:8]
