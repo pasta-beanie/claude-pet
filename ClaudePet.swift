@@ -15,6 +15,8 @@ let sitAfter = 60.0              // no news for a minute: it sits down
 let energyHalfLife = 30.0        // how long a burst of activity stays in its body
 let walkRange = 7                // how many sprite pixels it may wander left of home
 let historyCap = 1000            // updates kept per session
+let messageLife = 5.0             // a new message stays this long, then fades
+let fadeTime = 1.0               // and takes this long to go
 let hoverGrace = 1.5             // the bubble stays this long after the pointer leaves the pet
 
 // The body, without eyes. Ears on row 0, feet on the last row.
@@ -54,6 +56,7 @@ struct Session {
     var reply = ""
     var time = 0.0
     var turnStart = 0.0
+    var stepTime = 0.0      // when the session's own step last changed
     var ended = false
     var unseen = false      // finished or asking, and you have not looked yet
     var agents: [String: Agent] = [:]   // subagents at work in this session, by id
@@ -79,7 +82,6 @@ struct Agent {
 final class Feed {
     var sessions: [String: Session] = [:]
     var lastTime = 0.0
-    var notableUntil = 0.0      // the bubble opens by itself for new tasks, requests and finishes, not every step
     var onLive: ((String) -> Void)?
     private var path = ""
     private var offset: UInt64 = 0
@@ -131,9 +133,9 @@ final class Feed {
         case "end": s.ended = true
         default: return
         }
+        s.stepTime = s.time
         sessions[id] = s
         lastTime = max(lastTime, s.time)
-        if e == "prompt" || e == "wait" || e == "done" { notableUntil = max(notableUntil, s.time + (e == "done" ? 20 : 8)) }
         if live { onLive?(e) }
     }
 
@@ -164,7 +166,6 @@ final class Feed {
 
 final class PetView: NSView {
     let feed = Feed()
-    var pinned = false
     var bubbleAlpha: CGFloat = 0
     var hopStart = -10.0, hopLength = 0.28, hopHeight: CGFloat = 0
     var happyUntil = 0.0
@@ -271,7 +272,7 @@ final class PetView: NSView {
             eyeDx = walkTarget > walkX ? 1 : walkTarget < walkX ? -1 : eyeDx
             nextStep = now + 0.17
         }
-        let show: CGFloat = pinned || mood == "waiting" || now < hoverUntil || now < feed.notableUntil ? 1 : 0
+        let show: CGFloat = 1   // the bubble is always there; its messages come and go
         bubbleAlpha = abs(show - bubbleAlpha) < 0.01 ? show : bubbleAlpha + (show - bubbleAlpha) * 0.15
         if bubbleAlpha == 0 { openID = nil }
 
@@ -279,12 +280,26 @@ final class PetView: NSView {
         // Asleep, the drifting z's get 10 frames a second, not 30: it spends most nights like that.
         let blinking = now >= nextBlink && mood != "waiting"
         let moving = now - hopStart < hopLength || walkX != walkTarget || now < stretchUntil || mood == "waiting"
-            || bubbleAlpha != show || blinking != blinkShown || !hearts.isEmpty
+            || bubbleAlpha != show || blinking != blinkShown || !hearts.isEmpty || fading(now)
         let drifting = !zs.isEmpty && now - lastDraw > 0.1
         if moving || drifting || now - lastDraw > 1 {
             blinkShown = blinking
             lastDraw = now
             needsDisplay = true
+        }
+    }
+
+    // How visible a message from time t is: whole for messageLife, then fading out over fadeTime.
+    // Hovering brings every message back, and they fade again a moment after the pointer leaves.
+    func fresh(_ t: Double, _ now: Double) -> CGFloat {
+        if hoverUntil == .infinity || openID != nil { return 1 }
+        let age = now - max(t, hoverUntil - messageLife)
+        return CGFloat(min(1, max(0, 1 - (age - messageLife) / fadeTime)))
+    }
+
+    func fading(_ now: Double) -> Bool {
+        feed.live(now).contains { s in
+            ([s.stepTime] + s.busyAgents(now).map { $0.time }).contains { let v = fresh($0, now); return v > 0 && v < 1 }
         }
     }
 
@@ -386,7 +401,7 @@ final class PetView: NSView {
 
     func drawBubble(_ now: Double, _ mood: String) {
         let width: CGFloat = 292, pad: CGFloat = 10, lineH: CGFloat = 16
-        let sessions = Array(feed.live(now).prefix(3))
+        let sessions = Array(feed.live(now).prefix(5))   // settled sessions are one line each, so five fit
         let bold = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
         let plain = NSFont.systemFont(ofSize: 11.5)
         let oneLine = NSMutableParagraphStyle()
@@ -396,7 +411,7 @@ final class PetView: NSView {
         let inner = width - 2 * pad
         // The reply shown is the newest unseen finish, or the newest session if it just finished.
         let replyID = (sessions.first { $0.unseen && $0.state == "done" } ?? sessions.first { $0.state == "done" && $0.id == sessions.first?.id })?.id
-        var items: [(text: NSAttributedString, height: CGFloat, gapAfter: CGFloat, id: String?)] = []
+        var items: [(text: NSAttributedString, height: CGFloat, gapAfter: CGFloat, id: String?, alpha: CGFloat)] = []
         if let id = openID, let s = feed.sessions[id] {
             items = historyItems(s, now, maxHeight: petRect.minY - 34 - 2 * pad, width: inner, lineH: lineH, bold: bold, plain: plain, small: small)
         }
@@ -410,30 +425,38 @@ final class PetView: NSView {
             if s.state == "working" && !stale && s.turnStart > 0 { step += "  ·  " + feed.took(now - s.turnStart) }
             let body = NSMutableAttributedString(string: "     " + step, attributes: [.font: plain, .foregroundColor: s.state == "waiting" ? clay : ink])
             for l in [head, body] { l.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: l.length)) }
-            items.append((head, lineH, 0, s.id))
-            items.append((body, lineH, 6, s.id))
+            // The session's name stays; its new step, agent line and reply fade after messageLife.
+            // A request stays until it is answered. Lines shrink away once mostly faded, so nothing jumps.
+            let v = s.state == "waiting" ? 1 : fresh(s.stepTime, now)
+            let shrink = { (v: CGFloat) in min(1, v * 2) }
+            items.append((head, lineH, 6, s.id, 1))
+            if v > 0 {
+                items[items.count - 1].gapAfter = 6 * (1 - shrink(v))
+                items.append((body, lineH * shrink(v), 6, s.id, v))
+            }
             let agents = s.busyAgents(now)
-            if let a = agents.first {   // the busiest agent's latest step, and how many others are at work
+            if let a = agents.first, fresh(a.time, now) > 0 {
+                let va = fresh(a.time, now)   // the busiest agent's latest step, and how many others are at work
                 let more = agents.count > 1 ? "  +\(agents.count - 1)" : ""
                 let line = NSMutableAttributedString(string: "     ↳ " + a.kind + more + "  ", attributes: [.font: bold, .foregroundColor: faint])
                 line.append(NSAttributedString(string: a.text, attributes: [.font: small, .foregroundColor: faint]))
                 line.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: line.length))
                 items[items.count - 1].gapAfter = 0
-                items.append((line, lineH, 6, s.id))
+                items.append((line, lineH * shrink(va), 6 * shrink(va), s.id, va))
             }
-            if s.id == replyID && !s.reply.isEmpty {
+            if s.id == replyID && !s.reply.isEmpty && v > 0 {
                 let indent = NSMutableParagraphStyle()
                 indent.lineBreakMode = .byWordWrapping
                 indent.firstLineHeadIndent = 17; indent.headIndent = 17
                 let r = NSAttributedString(string: s.reply, attributes: [.font: small, .foregroundColor: faint, .paragraphStyle: indent])
                 let rh = min(4 * 14, ceil(r.boundingRect(with: NSSize(width: inner, height: 400), options: .usesLineFragmentOrigin).height))
                 items[items.count - 1].gapAfter = 2
-                items.append((r, rh, 6, s.id))
+                items.append((r, rh * shrink(v), 6, s.id, v))
             }
         } }
         if items.isEmpty {
             items = [(NSAttributedString(string: mood == "sleeping" ? "nothing running" : "no live sessions",
-                                         attributes: [.font: plain, .foregroundColor: faint]), lineH, 0, nil)]
+                                         attributes: [.font: plain, .foregroundColor: faint]), lineH, 0, nil, 1)]
         }
         items[items.count - 1].gapAfter = 0
         let h = pad * 2 + items.reduce(0) { $0 + $1.height + $1.gapAfter }
@@ -457,7 +480,10 @@ final class PetView: NSView {
         hits = []
         for item in items {
             let r = NSRect(x: box.minX + pad, y: y, width: inner, height: item.height)
-            item.text.draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            NSGraphicsContext.current?.saveGraphicsState()
+            NSGraphicsContext.current?.cgContext.setAlpha(item.alpha)
+            item.text.draw(with: NSRect(x: r.minX, y: r.minY, width: r.width, height: max(r.height, lineH)), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            NSGraphicsContext.current?.restoreGraphicsState()
             if let id = item.id { hits.append((r.insetBy(dx: -pad, dy: -item.gapAfter / 2), id)) }
             y += item.height + item.gapAfter
         }
@@ -466,7 +492,7 @@ final class PetView: NSView {
 
     // One session's updates, newest first, from the scroll position down, as many as fit.
     func historyItems(_ s: Session, _ now: Double, maxHeight: CGFloat, width: CGFloat, lineH: CGFloat,
-                      bold: NSFont, plain: NSFont, small: NSFont) -> [(text: NSAttributedString, height: CGFloat, gapAfter: CGFloat, id: String?)] {
+                      bold: NSFont, plain: NSFont, small: NSFont) -> [(text: NSAttributedString, height: CGFloat, gapAfter: CGFloat, id: String?, alpha: CGFloat)] {
         let row = NSMutableParagraphStyle()
         row.lineBreakMode = .byTruncatingTail
         row.tabStops = [NSTextTab(textAlignment: .left, location: 40)]
@@ -475,7 +501,7 @@ final class PetView: NSView {
         head.append(NSAttributedString(string: s.project, attributes: [.font: bold, .foregroundColor: ink]))
         if !s.task.isEmpty { head.append(NSAttributedString(string: "   " + s.task, attributes: [.font: small, .foregroundColor: faint])) }
         head.addAttribute(.paragraphStyle, value: row, range: NSRange(location: 0, length: head.length))
-        var out: [(text: NSAttributedString, height: CGFloat, gapAfter: CGFloat, id: String?)] = [(head, lineH, 6, "back")]
+        var out: [(text: NSAttributedString, height: CGFloat, gapAfter: CGFloat, id: String?, alpha: CGFloat)] = [(head, lineH, 6, "back", 1)]
 
         let entries = Array(s.history.reversed())
         scroll = min(scroll, max(0, entries.count - 1))
@@ -511,7 +537,7 @@ final class PetView: NSView {
             line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
             let h = wraps ? min(3 * 14, ceil(line.boundingRect(with: NSSize(width: width, height: 400), options: .usesLineFragmentOrigin).height)) : lineH
             if used + h + 2 > maxHeight { break }
-            out.append((line, h, 2, nil))
+            out.append((line, h, 2, nil, 1))
             used += h + 2
             shown += 1
         }
@@ -520,7 +546,7 @@ final class PetView: NSView {
             : rest > 0 ? "\(entries.count) updates · scroll for \(rest) older"
             : scroll > 0 ? "\(entries.count) updates · that is the first" : "\(entries.count) updates"
         out[out.count - 1].gapAfter = 4
-        out.append((NSAttributedString(string: foot, attributes: [.font: small, .foregroundColor: faint.withAlphaComponent(0.8)]), lineH, 0, nil))
+        out.append((NSAttributedString(string: foot, attributes: [.font: small, .foregroundColor: faint.withAlphaComponent(0.8)]), lineH, 0, nil, 1))
         return out
     }
 
@@ -531,7 +557,7 @@ final class PetView: NSView {
         if lines != 0 { scroll = max(0, scroll + lines); scrollAccum -= CGFloat(lines); lastDraw = 0 }
     }
 
-    // Drag anywhere on the pet to move it. Click it: pin or unpin the bubble. Double-click: bring Claude forward.
+    // Drag anywhere on the pet to move it. Click it for hearts. Double-click: bring Claude forward.
     // Click a session in the bubble: open its history. Click the history's header: back to all sessions.
     override func mouseDown(with event: NSEvent) { downAt = event.locationInWindow; dragged = false }
     override func mouseDragged(with event: NSEvent) {
@@ -545,7 +571,7 @@ final class PetView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         if bubbleAlpha > 0.5 && bubbleRect.contains(p) {
             if let hit = hits.first(where: { $0.rect.contains(p) }) {
-                if hit.id == "back" { openID = nil } else { openID = hit.id; scroll = 0; pinned = true }
+                if hit.id == "back" { openID = nil } else { openID = hit.id; scroll = 0 }
                 lastDraw = 0
             }
             return
@@ -553,21 +579,17 @@ final class PetView: NSView {
         if event.clickCount == 2 {
             NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Claude.app"))
         } else {
-            pinned.toggle()
-            if !pinned { openID = nil }
             love(Int.random(in: 1...2))   // being petted
             happyUntil = clock() + 1.2
         }
     }
     override func menu(for event: NSEvent) -> NSMenu? {
         let m = NSMenu()
-        m.addItem(withTitle: pinned ? "Unpin bubble" : "Pin bubble", action: #selector(togglePin), keyEquivalent: "").target = self
         m.addItem(withTitle: "Open Claude", action: #selector(openClaude), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Quit Claude Pet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         return m
     }
-    @objc func togglePin() { pinned.toggle() }
     @objc func openClaude() { NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Claude.app")) }
 }
 
