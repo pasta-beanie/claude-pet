@@ -2,12 +2,10 @@
 
 A small pixel creature that floats above every window, on every Space, and reports what your Claude Code sessions are doing. It works with the desktop app and the terminal alike.
 
-- **Working**: it hops with each action, and the bubble lists up to three live sessions with their latest step ("editing osc_bridge.py", "Run the test suite").
-- **Needs you**: ears up, an "!" beside it, and the bubble stays open until the permission prompt is answered.
-- **Done**: one big hop, happy eyes, and the first lines of Claude's last reply.
-- **Asleep** after 10 minutes of nothing: eyes shut, z's.
-
-The bubble fades 12 seconds after the last update. Click the pet to pin the bubble open, double-click to bring Claude forward, drag to move it (it remembers where), right-click to quit.
+- **Each session** gets two lines in the bubble: what it was asked, then what it is doing now and for how long ("Render the top four candidates to WAV · 10m"). A session waiting on you sorts to the top. A finished one shows "done in 4m" and the start of Claude's reply.
+- **Pips** over its head show every live session even when the bubble is closed: clay is working, flashing is waiting on you, ink is finished and not yet seen, hollow is quiet.
+- **The bubble** opens by itself for a new task, a request or a finish, not for every step. Hover over the pet to open it; that also marks finishes as seen. Click to pin it open, double-click to bring Claude forward, drag to move the pet (it remembers where), right-click to quit.
+- **It moves with the work.** Each step is a hop: a big startled one after a calm spell, small steady ones once work piles up. During long busy stretches it paces about. When a session needs you its ears go up and an "!" appears. It hops for joy when one finishes, sits down after a quiet minute, sleeps after ten, and stretches when woken.
 
 ## Set up
 
@@ -30,8 +28,15 @@ This installs `~/Library/LaunchAgents/local.claude-pet.plist`. The pet is restar
 
 ## How it works
 
-`pet_hook.py` runs on eight Claude Code hook events (session start and end, prompt, each tool call, permission notification, stop, subagent start and stop) and appends one short line to `~/.claude/pet/YYYY-MM-DD.jsonl`. It keeps a label per action (a file name, the Bash tool's own description, the first 60 characters of a prompt, the first 280 of the final reply), never file contents or tool output. The file is readable by you only, and the app deletes logs older than a week.
+`pet_hook.py` runs on eight Claude Code hook events (session start and end, prompt, each tool call, permission notification, stop, subagent start and stop) and appends one short line to `~/.claude/pet/YYYY-MM-DD.jsonl`. It skips bookkeeping tools (plan updates, tool loading). It keeps a label per action (a file name, the Bash tool's own description, the first 60 characters of a prompt, the first 280 of the final reply), never file contents or tool output. The file is readable by you only, and the app deletes logs older than a week.
 
 `ClaudePet.swift` is the whole app: a borderless, non-activating panel that reads the log four times a second.
 
-`ClaudePet.app/Contents/MacOS/ClaudePet --snapshot out.png` draws the pet and bubble for the current log into a PNG, for checking it without a screen capture.
+Checking it without a screen capture:
+
+```bash
+ClaudePet.app/Contents/MacOS/ClaudePet --snapshot out.png [--closed]   # the pet and bubble for the current log
+ClaudePet.app/Contents/MacOS/ClaudePet --film out.png                  # a scripted session on simulated time, as a contact sheet of frames
+```
+
+Set `PET_DIR` to read a test log folder instead of `~/.claude/pet`.

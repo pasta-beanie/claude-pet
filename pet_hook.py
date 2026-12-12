@@ -14,6 +14,8 @@ MAX_STDIN = 4_000_000
 LABEL = 90
 REPLY = 280
 TRANSCRIPT_TAIL = 262_144
+# Bookkeeping tools that say nothing about the work itself.
+QUIET = {"ToolSearch", "mcp__ccd_turn__update_plan", "mcp__computer-use__request_access", "TodoWrite"}
 WORKSPACE = os.path.realpath(os.path.expanduser("~/Documents/claude"))
 
 
@@ -36,8 +38,11 @@ def project(cwd):
 
 
 def tool_label(tool, args):
+    if tool in QUIET:
+        return None
     if tool == "Bash":
-        return args.get("description") or short(args.get("command"), 50)
+        words = str(args.get("command") or "").split()
+        return args.get("description") or ("running " + name_of(words[0]) if words else "running a command")
     if tool in ("Edit", "Write", "MultiEdit"):
         return "editing " + name_of(args.get("file_path"))
     if tool == "NotebookEdit":
@@ -52,10 +57,6 @@ def tool_label(tool, args):
         return "reading a web page"
     if tool in ("Agent", "Task"):
         return "sending an agent: " + short(args.get("description"), 50)
-    if tool == "ToolSearch":
-        return "loading tools"
-    if tool.endswith("update_plan"):
-        return "updating the plan"
     if tool.startswith("mcp__"):
         return "using " + tool.split("__")[-1].replace("_", " ")
     return tool.lower()
@@ -98,7 +99,8 @@ def build(payload):
         return "prompt", short(payload.get("prompt"), 60)
     if name == "PreToolUse":
         args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-        return "tool", tool_label(str(payload.get("tool_name") or ""), args)
+        label = tool_label(str(payload.get("tool_name") or ""), args)
+        return ("tool", label) if label else None
     if name == "Notification":
         message = short(payload.get("message"))
         kind = str(payload.get("notification_type") or "")
