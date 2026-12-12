@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Claude Code hook for claude-pet: one short line per session update in ~/.claude/pet/YYYY-MM-DD.jsonl.
+
+Standard library only, starts fast, always exits 0 and prints nothing, so a broken hook never
+gets in the way of a Claude session. It keeps a one-line label per action (a file name, the Bash
+tool's own description), never file contents or tool output. The file is readable by you only.
+"""
+import json
+import os
+import sys
+import time
+
+MAX_STDIN = 4_000_000
+LABEL = 90
+REPLY = 280
+TRANSCRIPT_TAIL = 262_144
+WORKSPACE = os.path.realpath(os.path.expanduser("~/Documents/claude"))
+
+
+def short(text, limit=LABEL):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def name_of(path):
+    return os.path.basename(str(path or "").rstrip("/"))
+
+
+def project(cwd):
+    cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else ""
+    if "/.claude/worktrees/" in cwd:
+        cwd = cwd.split("/.claude/worktrees/")[0]
+    if not cwd or cwd == WORKSPACE:
+        return "workspace"
+    return name_of(cwd)
+
+
+def tool_label(tool, args):
+    if tool == "Bash":
+        return args.get("description") or short(args.get("command"), 50)
+    if tool in ("Edit", "Write", "MultiEdit"):
+        return "editing " + name_of(args.get("file_path"))
+    if tool == "NotebookEdit":
+        return "editing " + name_of(args.get("notebook_path"))
+    if tool == "Read":
+        return "reading " + name_of(args.get("file_path"))
+    if tool in ("Grep", "Glob"):
+        return "searching for " + short(args.get("pattern"), 40)
+    if tool == "WebSearch":
+        return "searching the web: " + short(args.get("query"), 50)
+    if tool == "WebFetch":
+        return "reading a web page"
+    if tool in ("Agent", "Task"):
+        return "sending an agent: " + short(args.get("description"), 50)
+    if tool == "ToolSearch":
+        return "loading tools"
+    if tool.endswith("update_plan"):
+        return "updating the plan"
+    if tool.startswith("mcp__"):
+        return "using " + tool.split("__")[-1].replace("_", " ")
+    return tool.lower()
+
+
+def last_reply(payload):
+    """The last thing Claude said this turn, from the hook payload or the end of the transcript."""
+    text = payload.get("last_assistant_message")
+    if isinstance(text, str) and text.strip():
+        return short(text, REPLY)
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not os.path.isfile(path):
+        return ""
+    with open(path, "rb") as f:
+        f.seek(max(0, os.path.getsize(path) - TRANSCRIPT_TAIL))
+        lines = f.read().decode("utf-8", "replace").splitlines()
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("type") != "assistant":
+            continue
+        content = (row.get("message") or {}).get("content")
+        if isinstance(content, list):
+            parts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+            if any(p.strip() for p in parts):
+                return short(" ".join(parts), REPLY)
+    return ""
+
+
+def build(payload):
+    """(event, text) for one hook call, or None to write nothing."""
+    name = payload.get("hook_event_name")
+    if name == "SessionStart":
+        return "start", "session started"
+    if name == "SessionEnd":
+        return "end", "session ended"
+    if name == "UserPromptSubmit":
+        return "prompt", short(payload.get("prompt"), 60)
+    if name == "PreToolUse":
+        args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+        return "tool", tool_label(str(payload.get("tool_name") or ""), args)
+    if name == "Notification":
+        message = short(payload.get("message"))
+        kind = str(payload.get("notification_type") or "")
+        if kind == "permission_prompt" or "permission" in message.lower():
+            return "wait", message.replace("Claude needs your permission to ", "wants to ")
+        return "note", message
+    if name == "Stop":
+        return "done", last_reply(payload)
+    if name == "SubagentStart":
+        return "agent", "started " + str(payload.get("agent_type") or "an agent")
+    if name == "SubagentStop" and payload.get("agent_type"):
+        return "agent", "finished " + str(payload.get("agent_type"))
+    return None
+
+
+def main():
+    try:
+        payload = json.loads(sys.stdin.read(MAX_STDIN))
+        if not isinstance(payload, dict):
+            return 0
+        built = build(payload)
+        if not built:
+            return 0
+        row = {"t": round(time.time(), 3), "s": str(payload.get("session_id") or "")[:8],
+               "p": project(payload.get("cwd")), "e": built[0], "x": built[1]}
+        if payload.get("agent_id"):
+            row["sub"] = 1
+        folder = os.path.expanduser("~/.claude/pet")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        path = os.path.join(folder, time.strftime("%Y-%m-%d") + ".jsonl")
+        # One write to an append-only descriptor keeps lines from parallel sessions whole.
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
