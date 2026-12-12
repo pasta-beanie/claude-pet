@@ -96,7 +96,10 @@ def build(payload):
     if name == "SessionEnd":
         return "end", "session ended"
     if name == "UserPromptSubmit":
-        return "prompt", short(payload.get("prompt"), 60)
+        prompt = str(payload.get("prompt") or "").lstrip()
+        if prompt.startswith("<"):   # a report from an agent or the app, delivered as a prompt: not a new task
+            return "report", "reading a report"
+        return "prompt", short(prompt, 60)
     if name == "PreToolUse":
         args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
         label = tool_label(str(payload.get("tool_name") or ""), args)
@@ -128,6 +131,8 @@ def main():
                "p": project(payload.get("cwd")), "e": built[0], "x": built[1]}
         if payload.get("agent_id"):
             row["sub"] = 1
+            row["a"] = str(payload["agent_id"])[:8]
+            row["k"] = str(payload.get("agent_type") or "agent")[:30]
         folder = os.path.expanduser("~/.claude/pet")
         os.makedirs(folder, mode=0o700, exist_ok=True)
         path = os.path.join(folder, time.strftime("%Y-%m-%d") + ".jsonl")
