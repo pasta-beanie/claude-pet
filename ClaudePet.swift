@@ -542,8 +542,10 @@ final class PetView: NSView {
         }
             // Busy sessions take several lines: drop the last ones whole until the bubble fits above the pet.
             var more = all.count - sessions.count
-            let room = petRect.minY - 34 - 2 * pad - (lineH + 6)
-            while items.reduce(0, { $0 + $1.height + $1.gapAfter }) > room, let last = items.last?.id, items.contains(where: { $0.id != last }) {
+            let space = petRect.minY - 34 - 2 * pad
+            let used = { items.reduce(0, { $0 + $1.height + $1.gapAfter }) }
+            let room = more > 0 || used() > space ? space - (lineH + 6) : space   // the "+N more" line needs room only if it shows
+            while used() > room, let last = items.last?.id, items.contains(where: { $0.id != last }) {
                 items.removeAll { $0.id == last }
                 more += 1
             }
