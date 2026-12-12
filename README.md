@@ -13,10 +13,10 @@ It works with Claude Code in the terminal and in the Claude desktop app, because
 
 ## What it shows
 
-- **One line per session**, named after the folder it works in, with the prompt that started it.
+- **One line per session**, named after the folder it works in, with the prompt that started it. Sessions that share a folder are numbered ("studio 1", "studio 2"). Past five, a "+2 more sessions" line counts the rest.
 - **The running task** from the session's task list ("▸ Add the dark palette 2/3"), for as long as it runs.
-- **Each new step** ("editing theme.css · 6m") for 5 seconds, then it fades and folds away.
-- **Requests** in clay ("wants to use Bash"), which stay until you answer them. A waiting session moves to the top.
+- **Each new step** ("editing theme.css · 6m", "running git", "sending verifier agent: check the header") for 5 seconds, then it fades and folds away.
+- **Requests** in clay ("wants to use Bash", "asks you: Keep the old reverb send?", "has a plan for you to approve"), with how long they have waited. They stay until you answer them, and a waiting session moves to the top.
 - **Finishes**, with how long the turn took and the start of Claude's reply. A finished session leaves 20 seconds later, unless its subagents are still working.
 - **Subagents** on their own line under their session, so they never hide what the session itself is doing.
 - **Every update** to a session: click it in the bubble to open its history, newest first. Scroll for older ones; click the header to go back.
@@ -25,11 +25,11 @@ The bubble is up while anything is working or waiting on you, and hides 20 secon
 
 ## How it behaves
 
-It hops with each step: a big startled hop after a calm spell, small steady ones once work piles up. During long busy stretches it paces about. When a session needs you its ears go up and an "!" appears. It hops and hearts rise when a session finishes, it sits down after a quiet minute, sleeps after ten, and stretches when it wakes.
+It hops with each step: a big startled hop after a calm spell, small steady ones once work piles up. During long busy stretches it paces about. When a session needs you its ears go up and an "!" appears; after 30 seconds unanswered it fidgets harder. It hops and hearts rise when a session finishes, it sits down after a quiet minute, sleeps after ten, and stretches when it wakes.
 
 ![Frames from a scripted session: asleep, waking, hopping, pacing, asking, done, hearts, sitting](docs/film.png)
 
-Click the pet for hearts. Double-click it to bring the Claude app forward. Drag it anywhere (it remembers where). Right-click to quit.
+Click the pet for hearts. Double-click it to bring the Claude app forward. Drag it anywhere (it remembers where, and comes back to the corner if a display it sat on goes away). Right-click for "Quiet for an Hour" (the bubble waits for a hover; the pet still hops), "Move to the Corner" and Quit.
 
 ## Install
 
@@ -58,7 +58,7 @@ To take it all out: `./login.sh --remove`, `./install.sh --remove`, then delete 
 
 ## What it records
 
-`pet_hook.py` runs on eight Claude Code hook events (session start and end, each prompt, each tool call, permission requests, the end of each turn, and subagents starting and stopping). It appends one short line per event to `~/.claude/pet/YYYY-MM-DD.jsonl`, readable by you only. The app deletes logs older than a week.
+`pet_hook.py` runs on eight Claude Code hook events (session start and end, each prompt, each tool call, permission requests, the end of each turn, and subagents starting and stopping). It appends one short line per event to `~/.claude/pet/YYYY-MM-DD.jsonl`, readable by you only. The app reads today's and yesterday's logs (so a session running across midnight keeps its history) and deletes logs older than a week.
 
 Each line holds a label, never file contents or tool output: a file name, the description Claude gave a shell command, the first 60 characters of a prompt, a task-list step, the first 280 characters of the final reply. Nothing leaves your Mac.
 
@@ -77,8 +77,7 @@ Set `PET_DIR` to read a test log folder instead of `~/.claude/pet`.
 
 ## Known limits
 
-- A turn you interrupt never sends its "finished" event, so that session shows "quiet for 3m" until it times out after 30 minutes.
-- Sessions are named after their folder, so two sessions in the same folder share a name.
+- A turn you interrupt never sends its "finished" event, so that session shows "quiet for 3m" and leaves the bubble after 10 quiet minutes. A single command that runs longer than that silently leaves too, and comes back with its next step.
 
 ## License
 
