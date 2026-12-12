@@ -63,13 +63,37 @@ struct Session {
     var unseen = false      // finished or asking, and you have not looked yet
     var agents: [String: Agent] = [:]   // subagents at work in this session, by id
     var history: [Entry] = []           // every update, oldest first (the newest historyCap)
+    var plan: [PlanItem] = []           // the session's task list, as Claude keeps it
+
+    var currentTask: (number: Int, text: String)? {
+        plan.firstIndex { $0.status == "in_progress" }.map { ($0 + 1, plan[$0].text) }
+    }
+
+    // Applies a change logged by pet_hook.py: a whole new list, and/or moves on the current one.
+    mutating func applyPlan(_ change: [String: Any]) {
+        if let items = change["i"] as? [[Any]] {
+            plan = items.map { PlanItem(text: $0.first as? String ?? "", status: $0.last as? String ?? "pending") }
+        }
+        if change["adv"] != nil {
+            let current = plan.firstIndex { $0.status == "in_progress" }
+            if let k = current { plan[k].status = "completed" }
+            if let n = plan[((current ?? -1) + 1)...].firstIndex(where: { $0.status == "pending" }) { plan[n].status = "in_progress" }
+        }
+        for n in change["done"] as? [Int] ?? [] where n >= 1 && n <= plan.count { plan[n - 1].status = "completed" }
+        if let n = change["start"] as? Int, n >= 1 && n <= plan.count { plan[n - 1].status = "in_progress" }
+    }
 
     func busyAgents(_ now: Double) -> [Agent] { agents.values.filter { now - $0.time < staleWork }.sorted { $0.time > $1.time } }
 }
 
+struct PlanItem {
+    var text = ""
+    var status = "pending"  // pending, in_progress, completed
+}
+
 struct Entry {
     var time = 0.0
-    var kind = ""           // prompt, report, tool, wait, done, start, end, agent (a subagent's step)
+    var kind = ""           // prompt, report, tool, plan (a task started), wait, done, start, end, agent (a subagent's step)
     var text = ""
     var who = ""            // the subagent's type, for agent entries
 }
@@ -114,6 +138,14 @@ final class Feed {
         if s.project.isEmpty { s.project = row["p"] as? String ?? "" }   // named after where it began, even if it moves
         s.time = row["t"] as? Double ?? clock()
         let sub = row["a"] as? String
+        if e == "plan" {   // the task list changed: no new step, but a new task is worth a line in the history
+            let before = s.currentTask?.text
+            if let c = (try? JSONSerialization.jsonObject(with: Data(x.utf8))) as? [String: Any] { s.applyPlan(c) }
+            if let task = s.currentTask, task.text != before { s.history.append(Entry(time: s.time, kind: "plan", text: task.text)) }
+            sessions[id] = s
+            lastTime = max(lastTime, s.time)
+            return
+        }
         s.history.append(Entry(time: s.time, kind: sub != nil ? "agent" : e, text: e == "agent" ? String(x.split(separator: " ").first ?? "") : x, who: sub != nil ? row["k"] as? String ?? "agent" : ""))
         if s.history.count > historyCap { s.history.removeFirst(s.history.count - historyCap) }
         if let a = sub {   // a subagent's own step: it gets its own line and leaves the session's alone
@@ -132,6 +164,7 @@ final class Feed {
         case "agent": s.state = "working"; s.text = x
         case "wait": s.state = "waiting"; s.text = x; s.unseen = true
         case "done": s.state = "done"; s.text = s.turnStart > 0 ? "done in " + took(s.time - s.turnStart) : "done"; s.reply = x; s.unseen = true
+            for k in s.plan.indices where s.plan[k].status == "in_progress" { s.plan[k].status = "completed" }   // the turn's last step is done
         case "end": s.ended = true
         default: return
         }
@@ -437,6 +470,14 @@ final class PetView: NSView {
             let v = s.state == "waiting" ? 1 : fresh(s.stepTime, now)
             let shrink = { (v: CGFloat) in min(1, v * 2) }
             items.append((head, lineH, 6, s.id, 1))
+            if let task = s.currentTask, s.state != "done" {   // the running task stays while it runs
+                let line = NSMutableAttributedString(string: "     ▸ ", attributes: [.font: bold, .foregroundColor: clay])
+                line.append(NSAttributedString(string: task.text, attributes: [.font: plain, .foregroundColor: ink]))
+                line.append(NSAttributedString(string: "  \(task.number)/\(s.plan.count)", attributes: [.font: small, .foregroundColor: faint]))
+                line.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: line.length))
+                items[items.count - 1].gapAfter = 0
+                items.append((line, lineH, 6, s.id, 1))
+            }
             if v > 0 {
                 items[items.count - 1].gapAfter = 6 * (1 - shrink(v))
                 items.append((body, lineH * shrink(v), 6, s.id, v))
@@ -529,6 +570,9 @@ final class PetView: NSView {
                 line.append(NSAttributedString(string: "✓  ", attributes: [.font: bold, .foregroundColor: ink]))
                 line.append(NSAttributedString(string: e.text.isEmpty ? "done" : e.text, attributes: [.font: small, .foregroundColor: ink]))
                 wraps = true
+            case "plan":
+                line.append(NSAttributedString(string: "▸  ", attributes: [.font: bold, .foregroundColor: clay]))
+                line.append(NSAttributedString(string: e.text, attributes: [.font: bold, .foregroundColor: ink]))
             case "wait":
                 line.append(NSAttributedString(string: "!  " + e.text, attributes: [.font: plain, .foregroundColor: clay]))
             case "agent":

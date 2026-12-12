@@ -15,7 +15,10 @@ LABEL = 90
 REPLY = 280
 TRANSCRIPT_TAIL = 262_144
 # Bookkeeping tools that say nothing about the work itself.
-QUIET = {"ToolSearch", "mcp__ccd_turn__update_plan", "mcp__computer-use__request_access", "TodoWrite"}
+QUIET = {"ToolSearch", "mcp__computer-use__request_access"}
+# Task-list tools: logged as a compact change to the list, which the app applies to its own copy.
+PLAN_TOOLS = {"mcp__ccd_turn__update_plan", "TodoWrite"}
+PLAN_ITEMS = 12
 WORKSPACE = os.path.realpath(os.path.expanduser("~/Documents/claude"))
 
 
@@ -62,6 +65,28 @@ def tool_label(tool, args):
     return tool.lower()
 
 
+def plan_change(tool, args):
+    """The task-list change as compact JSON: the whole list ("i": [[text, status], ...]) and/or moves
+    (advance to the next step, numbered steps done, a numbered step started). Numbers count from 1."""
+    if tool == "TodoWrite":
+        items = [[t.get("activeForm") if t.get("status") == "in_progress" and t.get("activeForm") else t.get("content"), t.get("status")]
+                 for t in args.get("todos") or [] if isinstance(t, dict)]
+        change = {"i": items}
+    else:
+        change = {}
+        if isinstance(args.get("items"), list):
+            change["i"] = [[i.get("content"), i.get("status")] for i in args["items"] if isinstance(i, dict)]
+        if args.get("advance"):
+            change["adv"] = 1
+        if isinstance(args.get("done"), list):
+            change["done"] = [n for n in args["done"] if isinstance(n, int)]
+        if isinstance(args.get("start"), int):
+            change["start"] = args["start"]
+    if "i" in change:
+        change["i"] = [[short(text, 80), str(status or "pending")] for text, status in change["i"][:PLAN_ITEMS]]
+    return json.dumps(change, ensure_ascii=False, separators=(",", ":")) if change else None
+
+
 def last_reply(payload):
     """The last thing Claude said this turn, from the hook payload or the end of the transcript."""
     text = payload.get("last_assistant_message")
@@ -102,6 +127,9 @@ def build(payload):
         return "prompt", short(prompt, 60)
     if name == "PreToolUse":
         args = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+        if payload.get("tool_name") in PLAN_TOOLS:
+            change = plan_change(payload["tool_name"], args)
+            return ("plan", change) if change else None
         label = tool_label(str(payload.get("tool_name") or ""), args)
         return ("tool", label) if label else None
     if name == "Notification":
