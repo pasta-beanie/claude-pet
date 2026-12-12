@@ -9,6 +9,7 @@ let faint = NSColor(srgbRed: 0.42, green: 0.40, blue: 0.37, alpha: 1)
 
 let cell: CGFloat = 5            // one sprite pixel, in points
 let liveFor = 1800.0             // a session drops off the bubble after 30 min of silence
+let finishedFor = 20.0           // a finished session leaves the bubble this long after finishing (unless its agents still work)
 let staleWork = 120.0            // "working" with no news for 2 min is treated as stopped
 let sleepAfter = 600.0           // no news anywhere for 10 min: the pet sleeps
 let sitAfter = 60.0              // no news for a minute: it sits down
@@ -145,7 +146,9 @@ final class Feed {
     }
 
     func live(_ now: Double) -> [Session] {
-        sessions.values.filter { !$0.ended && now - $0.time < liveFor }.sorted { a, b in
+        sessions.values.filter { s in
+            !s.ended && now - s.time < liveFor && !(s.state == "done" && now - s.stepTime > finishedFor && s.busyAgents(now).isEmpty)
+        }.sorted { a, b in
             let aw = a.state == "waiting", bw = b.state == "waiting"
             return aw != bw ? aw : a.time > b.time   // anything waiting on you first
         }
