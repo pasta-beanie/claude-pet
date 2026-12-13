@@ -72,6 +72,8 @@ struct Session {
     var agentEnd = 0.0      // when its last subagent finished, so a session that was waiting on them lingers like a finish
     var history: [Entry] = []           // every update, oldest first (the newest historyCap)
     var plan: [PlanItem] = []           // the session's task list, as Claude keeps it
+    var briefs: [String: [String]] = [:]   // descriptions of subagents sent and not yet started, by type, in send order
+    var titles: [String: String] = [:]     // a started subagent's description, by id
 
     var currentTask: (number: Int, text: String)? {
         plan.firstIndex { $0.status == "in_progress" }.map { ($0 + 1, plan[$0].text) }
@@ -171,13 +173,24 @@ final class Feed {
             lastTime = max(lastTime, s.time)
             return
         }
-        s.history.append(Entry(time: s.time, kind: sub != nil ? "agent" : e, text: e == "agent" ? String(x.split(separator: " ").first ?? "") : x, who: sub != nil ? row["k"] as? String ?? "agent" : ""))
+        // a subagent is called by the short description it was sent with, not its type ("general-purpose" five times says nothing)
+        // shortcut: matched to its "sending" line by type, in send order (as petfeed.js does); upgrade if the hook logs the description on start
+        let kind = row["k"] as? String ?? "agent"
+        if sub == nil && e == "tool" && x.hasPrefix("sending "), let r = x.range(of: " agent: ") {
+            let type = String(x[x.index(x.startIndex, offsetBy: 8)..<r.lowerBound])
+            if !type.contains(" ") { s.briefs[type, default: []].append(String(x[r.upperBound...])) }
+        }
+        if let a = sub, e == "agent", x.hasPrefix("started"), s.titles[a] == nil, var queue = s.briefs[kind], !queue.isEmpty {
+            s.titles[a] = queue.removeFirst(); s.briefs[kind] = queue
+        }
+        let who = sub.map { s.titles[$0] ?? kind } ?? ""
+        s.history.append(Entry(time: s.time, kind: sub != nil ? "agent" : e, text: e == "agent" ? String(x.split(separator: " ").first ?? "") : x, who: who))
         if s.history.count > historyCap { s.history.removeFirst(s.history.count - historyCap) }
         if let a = sub {   // a subagent's own step: it gets its own line and leaves the session's alone
             if e == "agent" && x.hasPrefix("finished") {
                 if s.agents.removeValue(forKey: a) != nil { s.agentEnd = s.time }
             } else {
-                s.agents[a] = Agent(kind: row["k"] as? String ?? "agent", text: e == "agent" ? "starting" : x, time: s.time, start: s.agents[a]?.start ?? s.time)
+                s.agents[a] = Agent(kind: who, text: e == "agent" ? "starting" : x, time: s.time, start: s.agents[a]?.start ?? s.time)
             }
             sessions[id] = s
             lastTime = max(lastTime, s.time)
