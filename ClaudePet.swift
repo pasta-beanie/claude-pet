@@ -92,6 +92,8 @@ struct Session {
     }
 
     func busyAgents(_ now: Double) -> [Agent] { agents.values.filter { now - $0.time < agentQuiet }.sorted { $0.start < $1.start } }
+    // Agents heard from in the last 2 min: only these count as working; quiet ones keep their line until agentQuiet.
+    func activeAgents(_ now: Double) -> [Agent] { busyAgents(now).filter { now - $0.time < staleWork } }
 }
 
 struct PlanItem {
@@ -388,7 +390,7 @@ final class PetView: NSView {
     func mood(_ now: Double) -> String {
         let live = feed.live(now)
         if live.contains(where: { $0.state == "waiting" }) { return "waiting" }
-        if live.contains(where: { ($0.state == "working" && now - $0.time < staleWork) || !$0.busyAgents(now).isEmpty }) { return "working" }
+        if live.contains(where: { ($0.state == "working" && now - $0.time < staleWork) || !$0.activeAgents(now).isEmpty }) { return "working" }
         if now - feed.lastTime > sleepAfter { return "sleeping" }
         if now - feed.lastTime > sitAfter { return "sitting" }
         return "idle"
@@ -450,7 +452,7 @@ final class PetView: NSView {
         let pipY = origin.y - (mood == "waiting" ? 17 : 12)
         for s in pips {
             let r = NSRect(x: pipX, y: pipY, width: pipW, height: pipW)
-            let working = (s.state == "working" && now - s.time < staleWork) || !s.busyAgents(now).isEmpty
+            let working = (s.state == "working" && now - s.time < staleWork) || !s.activeAgents(now).isEmpty
             if s.state == "waiting" { (Int(now * 2) % 2 == 0 ? clay : ink).setFill(); r.fill() }
             else if working { clay.setFill(); r.fill() }
             else if s.unseen { ink.setFill(); r.fill() }
@@ -500,14 +502,15 @@ final class PetView: NSView {
         }
         else { for s in sessions {
             let agents = s.busyAgents(now)
-            let onAgents = s.state == "done" && !agents.isEmpty   // its turn ended, but agents it sent are still at work
+            let active = s.activeAgents(now)
+            let onAgents = s.state == "done" && !active.isEmpty   // its turn ended, but agents it sent are still at work
             let glyph = onAgents ? "…" : ["working": "…", "waiting": "!", "done": "✓"][s.state] ?? "·"
             let stale = s.state == "working" && now - s.time > staleWork
             let head = NSMutableAttributedString(string: "\(glyph)  ", attributes: [.font: bold, .foregroundColor: s.state == "waiting" ? clay : faint])
             head.append(NSAttributedString(string: feed.name(s, now), attributes: [.font: bold, .foregroundColor: ink]))
             if !s.task.isEmpty { head.append(NSAttributedString(string: "   " + s.task, attributes: [.font: small, .foregroundColor: faint])) }
             let step = stale ? "quiet for " + feed.took(now - s.time)
-                : onAgents ? "waiting on \(agents.count) agent\(agents.count == 1 ? "" : "s")" : s.text
+                : onAgents ? "waiting on \(active.count) agent\(active.count == 1 ? "" : "s")" : s.text
             let since = s.state == "waiting" ? s.stepTime : s.state == "working" && !stale && s.turnStart > 0 ? s.turnStart : nil   // how long it has waited on you, or worked
             let after = since.map { "  ·  " + feed.took(now - $0) } ?? ""
             let body = NSMutableAttributedString(string: "     " + fit(step, before: after, font: plain, width: inner) + after,
