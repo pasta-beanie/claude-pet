@@ -174,11 +174,14 @@ final class Feed {
             return
         }
         // a subagent is called by the short description it was sent with, not its type ("general-purpose" five times says nothing)
-        // shortcut: matched to its "sending" line by type, in send order (as petfeed.js does); upgrade if the hook logs the description on start
+        // shortcut: matched to its "sending" line by type, in send order, as petfeed.js does (two of one type starting out of order swap names); upgrade if the hook logs the description on start
         let kind = row["k"] as? String ?? "agent"
         if sub == nil && e == "tool" && x.hasPrefix("sending "), let r = x.range(of: " agent: ") {
             let type = String(x[x.index(x.startIndex, offsetBy: 8)..<r.lowerBound])
-            if !type.contains(" ") { s.briefs[type, default: []].append(String(x[r.upperBound...])) }
+            if !type.contains(" ") {
+                s.briefs[type, default: []].append(String(x[r.upperBound...]))
+                if s.briefs[type]!.count > 8 { s.briefs[type]!.removeFirst() }   // a send that never started must not shift names for good
+            }
         }
         if let a = sub, e == "agent", x.hasPrefix("started"), s.titles[a] == nil, var queue = s.briefs[kind], !queue.isEmpty {
             s.titles[a] = queue.removeFirst(); s.briefs[kind] = queue
