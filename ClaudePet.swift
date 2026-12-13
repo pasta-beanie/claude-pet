@@ -302,6 +302,17 @@ final class PetView: NSView {
     override func mouseEntered(with event: NSEvent) { hover(event) }
     override func mouseExited(with event: NSEvent) { hover(nil) }
 
+    // Only the pet and its open bubble take the mouse; clicks anywhere else in the panel's empty
+    // box fall through to the window underneath (it sat over app buttons in the corner).
+    func passClicksThrough() {
+        guard let w = window else { return }
+        let p = convert(w.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+        let home = petRect.insetBy(dx: -8, dy: -18)
+        let over = home.union(home.offsetBy(dx: -CGFloat(walkRange) * cell, dy: 0)).contains(p)
+            || (bubbleAlpha > 0.5 && bubbleRect.insetBy(dx: -4, dy: -4).contains(p))
+        if w.ignoresMouseEvents == over { w.ignoresMouseEvents = !over }
+    }
+
     var petRect: NSRect {
         NSRect(x: bounds.width - spriteW - 10, y: bounds.height - spriteH - 6, width: spriteW, height: spriteH)
     }
@@ -344,6 +355,7 @@ final class PetView: NSView {
 
     func tick() {
         let now = clock()
+        passClicksThrough()
         if Int(now * 30) % 8 == 0 { feed.poll() }   // read the log about four times a second
         let mood = self.mood(now)
         lastMood = mood
