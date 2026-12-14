@@ -782,6 +782,8 @@ func petVisible(at origin: NSPoint) -> Bool {
     }
 }
 
+let claudeAppID = "com.anthropic.claudefordesktop"
+
 final class Panel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
@@ -811,6 +813,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let panel = self?.panel, !petVisible(at: panel.frame.origin) else { return }
             panel.setFrameOrigin(homeOrigin())
         }
+        // Ben, 14 Dec 2026: the pet steps aside while the Claude app is in front, and comes back after.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let front = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.stepAside(front?.bundleIdentifier == claudeAppID)
+        }
+        stepAside(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == claudeAppID)
+    }
+
+    func stepAside(_ hide: Bool) {
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.2
+            if !hide { panel.alphaValue = 0; panel.orderFrontRegardless() }
+            panel.animator().alphaValue = hide ? 0 : 1
+        }, completionHandler: { [weak self] in
+            guard let panel = self?.panel, hide, panel.alphaValue == 0 else { return }
+            panel.orderOut(nil)   // out of the window list too, so it takes no clicks while hidden
+        })
     }
 
     func windowDidMove(_ note: Notification) {
