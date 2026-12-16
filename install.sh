@@ -21,7 +21,10 @@ hooks = settings.setdefault("hooks", {})
 for event in events:
     groups = [g for g in hooks.get(event, []) if not any("pet_hook.py" in h.get("command", "") for h in g.get("hooks", []))]
     if mode != "--remove":
-        groups.append({"hooks": [{"type": "command", "command": command, "timeout": 3}]})
+        hook = {"type": "command", "command": command, "timeout": 3}
+        if event == "PreToolUse":
+            hook["async"] = True  # the pet only shows; it never holds a tool call up
+        groups.append({"hooks": [hook]})
     if groups:
         hooks[event] = groups
     else:
