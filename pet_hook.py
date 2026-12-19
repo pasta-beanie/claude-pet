@@ -162,9 +162,17 @@ def last_reply(payload):
             row = json.loads(line)
         except ValueError:
             continue
+        content = (row.get("message") or {}).get("content")
+        if row.get("type") == "user":
+            if row.get("isMeta"):
+                continue   # a skill or reminder the app adds mid-turn, not a new prompt
+            if isinstance(content, list) and any(isinstance(c, dict) and c.get("type") == "tool_result" for c in content):
+                continue
+            if "[Request interrupted by user" in json.dumps(content, ensure_ascii=False):
+                continue   # an interrupt happens inside the turn, so the text before it still belongs to it
+            break   # the prompt that starts this turn: nothing earlier belongs to it
         if row.get("type") != "assistant":
             continue
-        content = (row.get("message") or {}).get("content")
         if isinstance(content, list):
             parts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
             if any(p.strip() for p in parts):
