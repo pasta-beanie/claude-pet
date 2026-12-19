@@ -41,20 +41,22 @@ def name_of(path):
     return os.path.basename(str(path or "").rstrip("/"))
 
 
-def project(cwd):
-    """The folder a session works in, named for the bubble. A Claude Code worktree counts as its repository."""
+def repo_path(cwd):
+    """The session's folder as a real path. A Claude Code worktree counts as its repository."""
     cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else ""
     if "/.claude/worktrees/" in cwd:
         cwd = cwd.split("/.claude/worktrees/")[0]
-    return name_of(cwd) or "session"
+    return cwd
+
+
+def project(cwd):
+    """The folder a session works in, named for the bubble."""
+    return name_of(repo_path(cwd)) or "session"
 
 
 def folder_id(cwd):
     """A short fingerprint of the session's folder, so two folders with the same name stay apart (the path is not logged)."""
-    cwd = os.path.realpath(cwd) if isinstance(cwd, str) and cwd else ""
-    if "/.claude/worktrees/" in cwd:
-        cwd = cwd.split("/.claude/worktrees/")[0]
-    return hashlib.sha1(cwd.encode("utf-8", "replace")).hexdigest()[:10]
+    return hashlib.sha1(repo_path(cwd).encode("utf-8", "replace")).hexdigest()[:10]
 
 
 def tool_label(tool, args):

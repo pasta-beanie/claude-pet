@@ -35,5 +35,12 @@ class LastReply(unittest.TestCase):
         self.assertEqual(self.reply(user("1"), said("one"), user("a skill", isMeta=True), *TOOL), "one")
 
 
+class Folder(unittest.TestCase):
+    def test_a_worktree_counts_as_its_repository(self):
+        tree = "/work/bnsh/.claude/worktrees/fix-123"
+        self.assertEqual(pet_hook.project(tree), "bnsh")
+        self.assertEqual(pet_hook.folder_id(tree), pet_hook.folder_id("/work/bnsh"))
+
+
 if __name__ == "__main__":
     unittest.main()
