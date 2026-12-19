@@ -42,5 +42,20 @@ class Folder(unittest.TestCase):
         self.assertEqual(pet_hook.folder_id(tree), pet_hook.folder_id("/work/bnsh"))
 
 
+class Plan(unittest.TestCase):
+    def test_a_long_list_keeps_its_running_step(self):
+        todos = [{"content": f"step {k}", "status": "completed" if k < 13 else "in_progress" if k == 13 else "pending"} for k in range(15)]
+        change = json.loads(pet_hook.plan_change("TodoWrite", {"todos": todos}))
+        self.assertEqual(len(change["i"]), 15)
+        self.assertIn(["step 13", "in_progress"], change["i"])
+
+    def test_a_subagent_label_and_its_started_type_match(self):
+        kind = "long-custom-reviewer-agent-type-name"   # longer than the label's cut
+        label = pet_hook.build({"hook_event_name": "PreToolUse", "tool_name": "Agent",
+                                "tool_input": {"subagent_type": kind, "description": "check header"}})[1]
+        self.assertEqual(label, "sending " + kind[:30] + " agent: check header")
+        self.assertEqual(label.split(" agent: ")[0][len("sending "):], kind[:30])
+
+
 if __name__ == "__main__":
     unittest.main()

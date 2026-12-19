@@ -29,7 +29,7 @@ ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 SHELL_SETUP = {"cd", "pushd", "popd", "export", "set", "source", ".", "true"}
 # Task-list tools: logged as a compact change to the list, which the app applies to its own copy.
 PLAN_TOOLS = {"mcp__ccd_turn__update_plan", "TodoWrite"}
-PLAN_ITEMS = 12
+PLAN_ITEMS = 40
 
 
 def short(text, limit=LABEL):
@@ -82,8 +82,8 @@ def tool_label(tool, args):
     if tool == "WebFetch":
         return "reading a web page"
     if tool in ("Agent", "Task"):
-        kind = args.get("subagent_type")
-        return "sending " + (short(kind, 24) + " " if kind else "an ") + "agent: " + short(args.get("description"), 50)
+        kind = str(args.get("subagent_type") or "")[:30]   # the same cut as the started row's type, so ClaudePet matches them
+        return "sending " + (kind + " " if kind else "an ") + "agent: " + short(args.get("description"), 50)
     if tool.startswith("mcp__"):
         return "using " + tool.split("__")[-1].replace("_", " ")
     return tool.lower()
